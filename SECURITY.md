@@ -2,6 +2,35 @@
 
 This document describes the security architecture and design decisions in Moebius.
 
+## Reporting a Vulnerability
+
+We take the security of Moebius seriously. If you discover a vulnerability, please report it privately so we can address it before public disclosure.
+
+**Please do not open a public GitHub issue for security vulnerabilities.**
+
+- **Preferred:** Use GitHub's [private vulnerability reporting](https://github.com/eavalenzuela/Moebius/security/advisories/new) ("Report a vulnerability" under the repository's **Security** tab). This keeps the report and our discussion private until a fix is published.
+- **Alternative:** Email the maintainer at `security@example.com`. <!-- TODO: replace with the project's real security contact before tagging 1.0.0 -->
+
+When reporting, please include:
+- A description of the vulnerability and its impact
+- Steps to reproduce (proof-of-concept, affected component, version/commit)
+- Any suggested remediation, if known
+
+**What to expect:**
+- **Acknowledgement** within 3 business days.
+- **Initial assessment** (severity + whether we accept the report) within 10 business days.
+- **Resolution target** of 90 days for accepted reports; we will keep you informed of progress and coordinate a disclosure timeline with you.
+
+We support coordinated disclosure and will credit reporters in the release notes unless you prefer to remain anonymous.
+
+### Supported Versions
+
+Security fixes are applied to the latest released minor version. Until 1.0.0 is tagged, only the `main` branch is supported.
+
+| Version | Supported |
+|---------|-----------|
+| `main` (unreleased) | ✅ |
+
 ## Transport Security
 
 ### Agent-to-Server (mTLS)

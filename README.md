@@ -100,6 +100,7 @@ See [Deployment Instructions](docs/Deployment_Instructions.md) for full setup gu
 | [Local UI/CLI Spec](docs/LOCAL_UI_CLI_SPEC.md) | Agent local web UI and CLI |
 | [Installer Packaging Spec](docs/INSTALLER_PACKAGING_SPEC.md) | Agent distribution, MSI/tarball, release signing |
 | [Server Deployment Spec](docs/SERVER_DEPLOYMENT_SPEC.md) | Infrastructure design, observability, env vars |
+| [Release Signing Runbook](docs/RELEASE_SIGNING.md) | Operationalising artifact signing before tagging a release |
 
 ## Project Structure
 
