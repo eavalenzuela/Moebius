@@ -76,22 +76,43 @@ func (h *CheckinHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Handle failed update report from agent
+	// Handle failed update report from agent. This is the one job-status write
+	// driven directly by agent-reported input, so it is tightly constrained:
+	// it may only fail an agent_update job belonging to THIS device that is
+	// still in flight (dispatched/acknowledged/running). Without these bounds a
+	// compromised agent could force any of its jobs — including queued,
+	// completed, cancelled, or held jobs — into the failed terminal state,
+	// bypassing the job state machine and masking an operator's pending work.
+	// (acknowledged is in the legitimate set because the agent's mid-update
+	// "restarting" result is rejected by SubmitResult, leaving the update job
+	// acknowledged when rollback is reported on a later check-in.)
 	if req.Status.LastUpdateFailed && req.Status.LastUpdateJobID != "" {
-		_, err := h.pool.Exec(ctx,
+		ct, err := h.pool.Exec(ctx,
 			`UPDATE jobs SET status = $1, last_error = $2, completed_at = $3
-			 WHERE id = $4 AND tenant_id = $5 AND status != $1`,
+			 WHERE id = $4 AND tenant_id = $5 AND device_id = $6
+			   AND type = $7
+			   AND status = ANY($8)`,
 			models.JobStatusFailed,
 			req.Status.LastUpdateError,
 			now,
 			req.Status.LastUpdateJobID,
 			tenantID,
+			agentID,
+			models.JobTypeAgentUpdate,
+			[]string{models.JobStatusDispatched, models.JobStatusAcknowledged, models.JobStatusRunning},
 		)
-		if err != nil {
+		switch {
+		case err != nil:
 			h.log.Error("failed to mark update job as failed",
 				slog.String("job_id", req.Status.LastUpdateJobID),
 				slog.String("error", err.Error()))
-		} else {
+		case ct.RowsAffected() == 0:
+			// No in-flight agent_update job matched — ignore rather than trust
+			// the agent's claim about an arbitrary or already-terminal job.
+			h.log.Warn("ignored agent failed-update report for non-inflight or non-update job",
+				slog.String("job_id", req.Status.LastUpdateJobID),
+				slog.String("agent_id", agentID))
+		default:
 			h.log.Info("marked update job as failed (agent rollback)",
 				slog.String("job_id", req.Status.LastUpdateJobID))
 			h.audit.LogAction(ctx, tenantID, agentID, "agent",
