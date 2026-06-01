@@ -681,7 +681,7 @@ All Moebius connections should report `ssl = t`.
 | `TLS_KEY_PATH`      | If direct| —             | TLS key path (direct mode only)            |
 | `CA_CERT_PATH`      | Yes      | —             | Intermediate CA certificate for agent mTLS |
 | `CA_KEY_PATH`       | Yes      | —             | Intermediate CA private key                |
-| `TRUSTED_PROXY_CIDRS`| No      | Private nets  | CIDRs trusted to forward `X-Client-Cert`  |
+| `TRUSTED_PROXY_CIDRS`| No      | Loopback only | CIDRs trusted to forward `X-Client-Cert` (passthrough mode only; name a remote proxy explicitly) |
 | `STORAGE_BACKEND`   | No       | `local`       | `local` or `s3`                            |
 | `STORAGE_PATH`      | If local | `/tmp/moebius-storage` | Local file storage directory     |
 | `S3_ENDPOINT`       | If s3    | —             | S3-compatible endpoint URL                 |
