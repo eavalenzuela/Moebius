@@ -35,13 +35,18 @@ func (h *DevicesHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	deviceID := chi.URLParam(r, "device_id")
 
-	// Scope enforcement — admin bypass
+	// Scope enforcement — admin bypass. Fail closed: a scope-resolution error
+	// must deny, never fall through to allow.
 	if !auth.IsAdminFromContext(ctx) {
-		if allowed, err := auth.ResolveScope(ctx, h.store.Pool(), tenantID, auth.ScopeFromContext(ctx)); err == nil {
-			if !auth.DeviceInScope(allowed, deviceID) {
-				ErrorWithCode(w, http.StatusNotFound, "device_not_found", "Device not found or already revoked")
-				return
-			}
+		inScope, err := auth.DeviceScopeAllowed(ctx, h.store.Pool(), tenantID, auth.ScopeFromContext(ctx), deviceID)
+		if err != nil {
+			h.log.Error("failed to resolve scope", slog.String("error", err.Error()))
+			Error(w, http.StatusInternalServerError, "failed to resolve scope")
+			return
+		}
+		if !inScope {
+			ErrorWithCode(w, http.StatusNotFound, "device_not_found", "Device not found or already revoked")
+			return
 		}
 	}
 
@@ -131,13 +136,18 @@ func (h *DevicesHandler) Get(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	deviceID := chi.URLParam(r, "device_id")
 
-	// Scope enforcement — admin bypass
+	// Scope enforcement — admin bypass. Fail closed: a scope-resolution error
+	// must deny, never fall through to allow.
 	if !auth.IsAdminFromContext(ctx) {
-		if allowed, err := auth.ResolveScope(ctx, h.store.Pool(), tenantID, auth.ScopeFromContext(ctx)); err == nil {
-			if !auth.DeviceInScope(allowed, deviceID) {
-				Error(w, http.StatusNotFound, "device not found") // 404, not 403 — don't leak existence
-				return
-			}
+		inScope, err := auth.DeviceScopeAllowed(ctx, h.store.Pool(), tenantID, auth.ScopeFromContext(ctx), deviceID)
+		if err != nil {
+			h.log.Error("failed to resolve scope", slog.String("error", err.Error()))
+			Error(w, http.StatusInternalServerError, "failed to resolve scope")
+			return
+		}
+		if !inScope {
+			Error(w, http.StatusNotFound, "device not found") // 404, not 403 — don't leak existence
+			return
 		}
 	}
 
@@ -164,13 +174,18 @@ func (h *DevicesHandler) Update(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	deviceID := chi.URLParam(r, "device_id")
 
-	// Scope enforcement — admin bypass
+	// Scope enforcement — admin bypass. Fail closed: a scope-resolution error
+	// must deny, never fall through to allow.
 	if !auth.IsAdminFromContext(ctx) {
-		if allowed, err := auth.ResolveScope(ctx, h.store.Pool(), tenantID, auth.ScopeFromContext(ctx)); err == nil {
-			if !auth.DeviceInScope(allowed, deviceID) {
-				Error(w, http.StatusNotFound, "device not found")
-				return
-			}
+		inScope, err := auth.DeviceScopeAllowed(ctx, h.store.Pool(), tenantID, auth.ScopeFromContext(ctx), deviceID)
+		if err != nil {
+			h.log.Error("failed to resolve scope", slog.String("error", err.Error()))
+			Error(w, http.StatusInternalServerError, "failed to resolve scope")
+			return
+		}
+		if !inScope {
+			Error(w, http.StatusNotFound, "device not found")
+			return
 		}
 	}
 
