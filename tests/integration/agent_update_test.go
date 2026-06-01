@@ -158,3 +158,59 @@ func TestAgentUpdate_RollbackReported(t *testing.T) {
 		t.Errorf("last_error = %q, want 'version mismatch after restart'", lastError)
 	}
 }
+
+// TestAgentUpdate_RollbackReportCannotFailArbitraryJob verifies that a
+// compromised agent cannot abuse the check-in failed-update report to force an
+// unrelated job into the failed state. The report is constrained to in-flight
+// agent_update jobs, so naming a queued exec job must be a no-op.
+func TestAgentUpdate_RollbackReportCannotFailArbitraryJob(t *testing.T) {
+	h := newHarness(t)
+
+	agentID, certPEM, keyPEM := h.enrollAgent("rollback-abuse-host")
+
+	// Create a normal (non-update) exec job; it sits queued.
+	execPayload, _ := json.Marshal(protocol.ExecPayload{Command: "echo hi"})
+	resp := h.apiRequestWithKey(h.adminKey, "POST", "/v1/jobs", map[string]any{
+		"type":    "exec",
+		"target":  map[string]any{"device_ids": []string{agentID}},
+		"payload": json.RawMessage(execPayload),
+	})
+	assertStatus(t, resp, http.StatusCreated)
+	var createResp struct {
+		JobIDs []string `json:"job_ids"`
+	}
+	readJSON(t, resp, &createResp)
+	execJobID := createResp.JobIDs[0]
+
+	h.startMTLSServer()
+	client := h.mtlsClient(certPEM, keyPEM)
+
+	// Agent checks in claiming the exec job failed as an "update".
+	checkin := protocol.CheckinRequest{
+		AgentID:  agentID,
+		Sequence: 1,
+		Status: protocol.AgentStatus{
+			AgentVersion:     "1.0.0",
+			LastUpdateFailed: true,
+			LastUpdateJobID:  execJobID,
+			LastUpdateError:  "forged failure",
+		},
+	}
+	resp = h.agentRequest(client, "POST", "/v1/agents/checkin", checkin)
+	assertStatus(t, resp, http.StatusOK)
+	resp.Body.Close()
+
+	// The exec job must be untouched (not failed) — wrong type and not in flight.
+	var status, lastError string
+	err := h.pool.QueryRow(context.Background(),
+		`SELECT status, COALESCE(last_error, '') FROM jobs WHERE id = $1`, execJobID).Scan(&status, &lastError)
+	if err != nil {
+		t.Fatalf("query job: %v", err)
+	}
+	if status == models.JobStatusFailed {
+		t.Error("exec job was forced to failed by an agent update-rollback report")
+	}
+	if lastError == "forged failure" {
+		t.Error("agent-supplied error leaked onto an unrelated job")
+	}
+}
