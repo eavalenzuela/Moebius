@@ -72,10 +72,36 @@ func TestIDInScopeField_NilScope(t *testing.T) {
 	}
 }
 
-func TestIDInScopeField_EmptyField(t *testing.T) {
+func TestIDInScopeField_EmptyField_Denies(t *testing.T) {
+	// Device-centric model: a key restricted on one dimension is restricted on
+	// all of them. An empty sibling dimension grants nothing.
 	scope := &models.APIScope{GroupIDs: []string{"g1"}} // tags empty
-	if !IDInScopeField(scope, "tags", "any-tag") {
-		t.Error("empty field should allow any ID")
+	if IDInScopeField(scope, "tags", "any-tag") {
+		t.Error("empty sibling field on a restricted scope must DENY, not allow")
+	}
+}
+
+func TestIDInScopeField_DeviceOnlyScope_DeniesGroups(t *testing.T) {
+	// The footgun this model closes: a device-only scope must not grant
+	// tenant-wide group/tag/site management.
+	scope := &models.APIScope{DeviceIDs: []string{"dev-1"}}
+	if IDInScopeField(scope, "groups", "g1") {
+		t.Error("device-only scope must not reach group management")
+	}
+	if IDInScopeField(scope, "sites", "s1") {
+		t.Error("device-only scope must not reach site management")
+	}
+}
+
+func TestIsScoped(t *testing.T) {
+	if IsScoped(nil) {
+		t.Error("nil scope is an unrestricted key, not scoped")
+	}
+	if !IsScoped(&models.APIScope{DeviceIDs: []string{"dev-1"}}) {
+		t.Error("a scope naming any dimension is scoped")
+	}
+	if !IsScoped(&models.APIScope{}) {
+		t.Error("a non-nil empty scope is restricted (to nothing), hence scoped")
 	}
 }
 

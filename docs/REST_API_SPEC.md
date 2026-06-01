@@ -865,13 +865,22 @@ When an API key has a non-null `scope`, all requests made with that key are rest
 | Jobs (create) | Target devices intersected with scope. 403 if no overlap. |
 | Jobs (list, get, cancel, retry) | Filtered/gated to jobs on in-scope devices. |
 | Inventory | Gated to in-scope devices. |
-| Groups / Tags / Sites | List filtered to scoped IDs. CRUD gated. Create blocked for scoped keys. |
+| Groups / Tags / Sites | List filtered to scoped IDs. CRUD gated. Create blocked for any scoped key. See note below. |
 | Scheduled jobs (create) | Target must overlap with scope. |
 | Enrollment tokens (create) | Token scope must be a subset of key scope. |
 | Files | Tenant-wide, not scope-restricted. |
 | Alert rules | Tenant-wide, not scope-restricted. |
 | Users / Roles / API keys / Tenant | Not scope-restricted (RBAC permissions control access). |
 | Audit log | Tenant-wide, not scope-restricted. |
+
+Scope is **device-centric**. For device, job, and inventory access, the scope
+fields are unioned into the allowed device set described above. For **group/tag/site
+resource management**, any non-null scope restricts the key on *every* dimension: a
+key is allowed to manage a group/tag/site only if that specific ID is named in the
+corresponding scope field. An empty dimension grants nothing — so a key scoped only
+to `device_ids` (or only to `group_ids`, etc.) cannot list, update, or delete any
+tag or site it was not explicitly granted, and no scoped key may create new
+groups/tags/sites. To let a key manage groups, name those groups in `group_ids`.
 
 Keys with `is_admin=true` bypass all scope checks.
 

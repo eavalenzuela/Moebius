@@ -34,10 +34,10 @@ func (h *GroupsHandler) List(w http.ResponseWriter, r *http.Request) {
 		groups = []models.Group{}
 	}
 
-	// Scope enforcement: filter to scoped groups if GroupIDs is set
+	// Scope enforcement: a restricted key sees only groups granted in its scope
 	if !auth.IsAdminFromContext(ctx) {
 		scope := auth.ScopeFromContext(ctx)
-		if auth.ScopeHasField(scope, "groups") {
+		if auth.IsScoped(scope) {
 			var filtered []models.Group
 			for _, g := range groups {
 				if auth.IDInScopeField(scope, "groups", g.ID) {
@@ -92,7 +92,7 @@ func (h *GroupsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// Scope enforcement: scoped keys cannot create new groups
 	if !auth.IsAdminFromContext(ctx) {
 		scope := auth.ScopeFromContext(ctx)
-		if auth.ScopeHasField(scope, "groups") {
+		if auth.IsScoped(scope) {
 			ErrorWithCode(w, http.StatusForbidden, "scope_violation", "scoped keys cannot create new groups")
 			return
 		}

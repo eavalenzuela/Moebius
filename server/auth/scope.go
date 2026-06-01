@@ -154,8 +154,11 @@ func FilterDeviceIDs(allowed map[string]struct{}, deviceIDs []string) []string {
 	return filtered
 }
 
-// ScopeHasField returns true if the scope restricts the given resource type.
-// Used by group/tag/site handlers to check if their resource type is scoped.
+// ScopeHasField returns true if the scope names any ID in the given dimension.
+// It is a pure predicate about scope contents — do NOT use it to gate resource
+// management. Scope is device-centric (see IsScoped): a key restricted on one
+// dimension is restricted on all of them, so authorization gates use IsScoped
+// (key restricted at all?) plus IDInScopeField (explicit grant?), not this.
 func ScopeHasField(scope *models.APIScope, field string) bool {
 	if scope == nil {
 		return false
@@ -172,6 +175,19 @@ func ScopeHasField(scope *models.APIScope, field string) bool {
 	default:
 		return false
 	}
+}
+
+// IsScoped reports whether the key carries any scope restriction at all.
+// A nil scope is an unrestricted key (subject only to RBAC); any non-nil scope
+// — even one that names a single dimension — restricts the key.
+//
+// The group/tag/site handlers gate on this rather than on ScopeHasField for the
+// specific resource type, because scope is device-centric: a key that restricts
+// any dimension is restricted on ALL resource management. A key scoped only to
+// device_ids therefore manages no groups/tags/sites (an empty sibling dimension
+// grants nothing — see IDInScopeField), and cannot create new ones.
+func IsScoped(scope *models.APIScope) bool {
+	return scope != nil
 }
 
 // ScopeIsSubset returns true if `inner` is a subset of `outer`.
@@ -259,7 +275,13 @@ func ValidateScopeTenant(ctx context.Context, pool *pgxpool.Pool, tenantID strin
 }
 
 // IDInScopeField returns true if the given ID is listed in the scope's field.
-// If the scope is nil or the field is empty, returns true (unrestricted).
+// A nil scope is an unrestricted key and allows any ID.
+//
+// Scope is device-centric: any non-nil scope restricts the key on every resource
+// dimension, so an empty matching field grants NOTHING (deny), not everything.
+// A key scoped only to device_ids thus reaches no groups/tags/sites. This is the
+// opposite of the device set built by ResolveScope, where dimensions are unioned;
+// here each resource-management check requires an explicit grant in its own field.
 func IDInScopeField(scope *models.APIScope, field, id string) bool {
 	if scope == nil {
 		return true
@@ -274,9 +296,6 @@ func IDInScopeField(scope *models.APIScope, field, id string) bool {
 		ids = scope.SiteIDs
 	case "devices":
 		ids = scope.DeviceIDs
-	}
-	if len(ids) == 0 {
-		return true // field not restricted
 	}
 	for _, v := range ids {
 		if v == id {

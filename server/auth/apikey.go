@@ -157,12 +157,22 @@ func (m *APIKeyMiddleware) Handler(next http.Handler) http.Handler {
 			return
 		}
 
-		// Parse scope
+		// Parse scope. A non-null scope column that fails to unmarshal must
+		// fail closed: an empty *APIScope is treated as unrestricted on the
+		// group/tag/site dimensions, so proceeding here would silently widen a
+		// restricted key to tenant-wide access. Reject the request instead.
 		var scope *models.APIScope
 		if scopeJSON != nil {
 			scope = &models.APIScope{}
 			if err := json.Unmarshal(scopeJSON, scope); err != nil {
 				m.log.Error("failed to parse api key scope", slog.String("error", err.Error()))
+				writeJSON(w, http.StatusInternalServerError, map[string]any{
+					"error": map[string]string{
+						"code":    "internal_error",
+						"message": "Internal server error",
+					},
+				})
+				return
 			}
 		}
 
