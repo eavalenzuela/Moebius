@@ -111,6 +111,34 @@ func DeviceInScope(allowed map[string]struct{}, deviceID string) bool {
 	return ok
 }
 
+// DeviceScopeAllowed resolves the caller's scope and reports whether deviceID
+// falls within it. It exists so call sites cannot accidentally fail open: any
+// error resolving the scope is returned to the caller, which MUST treat it as a
+// denial (an error evaluating scope must never fall through to allow). A nil
+// scope (unrestricted key) yields (true, nil).
+func DeviceScopeAllowed(ctx context.Context, pool *pgxpool.Pool, tenantID string, scope *models.APIScope, deviceID string) (bool, error) {
+	allowed, err := ResolveScope(ctx, pool, tenantID, scope)
+	if err != nil {
+		return false, err
+	}
+	return DeviceInScope(allowed, deviceID), nil
+}
+
+// ResolveTarget expands a job target into the set of device IDs it references,
+// scoped to the given tenant. It shares JobTarget's field shape with APIScope,
+// so resolution reuses ResolveScope. Returns nil for a nil target.
+func ResolveTarget(ctx context.Context, pool *pgxpool.Pool, tenantID string, target *models.JobTarget) (map[string]struct{}, error) {
+	if target == nil {
+		return nil, nil
+	}
+	return ResolveScope(ctx, pool, tenantID, &models.APIScope{
+		GroupIDs:  target.GroupIDs,
+		TagIDs:    target.TagIDs,
+		SiteIDs:   target.SiteIDs,
+		DeviceIDs: target.DeviceIDs,
+	})
+}
+
 // FilterDeviceIDs returns only the device IDs that are within the allowed set.
 // If allowed is nil (unscoped key), all device IDs are returned unchanged.
 func FilterDeviceIDs(allowed map[string]struct{}, deviceIDs []string) []string {
@@ -146,43 +174,6 @@ func ScopeHasField(scope *models.APIScope, field string) bool {
 	}
 }
 
-// TargetOverlapsScope checks whether a job target's references fall within the API key's scope.
-// Returns true if the scope is nil (unrestricted) or if there is structural overlap.
-// This performs a cheap structural check without DB expansion — used for scheduled jobs
-// and alert rules where full device resolution would be expensive.
-func TargetOverlapsScope(scope *models.APIScope, target *models.JobTarget) bool {
-	if scope == nil || target == nil {
-		return true
-	}
-
-	// Check each target field against the corresponding scope field.
-	// If a scope field is empty, that dimension is unrestricted.
-	// If a target field references IDs not in the scope, block it.
-
-	if len(scope.GroupIDs) > 0 && len(target.GroupIDs) > 0 {
-		if !anyInSet(target.GroupIDs, scope.GroupIDs) {
-			return false
-		}
-	}
-	if len(scope.TagIDs) > 0 && len(target.TagIDs) > 0 {
-		if !anyInSet(target.TagIDs, scope.TagIDs) {
-			return false
-		}
-	}
-	if len(scope.SiteIDs) > 0 && len(target.SiteIDs) > 0 {
-		if !anyInSet(target.SiteIDs, scope.SiteIDs) {
-			return false
-		}
-	}
-	if len(scope.DeviceIDs) > 0 && len(target.DeviceIDs) > 0 {
-		if !anyInSet(target.DeviceIDs, scope.DeviceIDs) {
-			return false
-		}
-	}
-
-	return true
-}
-
 // ScopeIsSubset returns true if `inner` is a subset of `outer`.
 // If outer is nil, inner is always a valid subset (unrestricted parent).
 // If inner is nil, it's unrestricted — only valid if outer is also nil.
@@ -216,19 +207,6 @@ func allInSet(candidates, allowed []string) bool {
 		}
 	}
 	return true
-}
-
-func anyInSet(candidates, allowed []string) bool {
-	set := make(map[string]struct{}, len(allowed))
-	for _, id := range allowed {
-		set[id] = struct{}{}
-	}
-	for _, id := range candidates {
-		if _, ok := set[id]; ok {
-			return true
-		}
-	}
-	return false
 }
 
 // ValidateScopeTenant checks that every group/tag/site/device ID referenced in

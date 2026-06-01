@@ -288,13 +288,18 @@ func (h *JobsHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Scope enforcement — admin bypass
+	// Scope enforcement — admin bypass. Fail closed: a scope-resolution error
+	// must deny, never fall through to allow.
 	if !auth.IsAdminFromContext(ctx) {
-		if allowed, err := auth.ResolveScope(ctx, h.pool, tenantID, auth.ScopeFromContext(ctx)); err == nil {
-			if !auth.DeviceInScope(allowed, j.DeviceID) {
-				Error(w, http.StatusNotFound, "job not found")
-				return
-			}
+		inScope, err := auth.DeviceScopeAllowed(ctx, h.pool, tenantID, auth.ScopeFromContext(ctx), j.DeviceID)
+		if err != nil {
+			h.log.Error("failed to resolve scope", slog.String("error", err.Error()))
+			Error(w, http.StatusInternalServerError, "failed to resolve scope")
+			return
+		}
+		if !inScope {
+			Error(w, http.StatusNotFound, "job not found")
+			return
 		}
 	}
 
@@ -439,13 +444,18 @@ func (h *JobsHandler) Cancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Scope enforcement — admin bypass
+	// Scope enforcement — admin bypass. Fail closed: a scope-resolution error
+	// must deny, never fall through to allow.
 	if !auth.IsAdminFromContext(ctx) {
-		if allowed, err := auth.ResolveScope(ctx, h.pool, tenantID, auth.ScopeFromContext(ctx)); err == nil {
-			if !auth.DeviceInScope(allowed, deviceID) {
-				ErrorWithCode(w, http.StatusForbidden, "scope_violation", "job target device is outside this key's scope")
-				return
-			}
+		inScope, err := auth.DeviceScopeAllowed(ctx, h.pool, tenantID, auth.ScopeFromContext(ctx), deviceID)
+		if err != nil {
+			h.log.Error("failed to resolve scope", slog.String("error", err.Error()))
+			Error(w, http.StatusInternalServerError, "failed to resolve scope")
+			return
+		}
+		if !inScope {
+			ErrorWithCode(w, http.StatusForbidden, "scope_violation", "job target device is outside this key's scope")
+			return
 		}
 	}
 
@@ -500,13 +510,18 @@ func (h *JobsHandler) Retry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Scope enforcement — admin bypass
+	// Scope enforcement — admin bypass. Fail closed: a scope-resolution error
+	// must deny, never fall through to allow.
 	if !auth.IsAdminFromContext(ctx) {
-		if allowed, err := auth.ResolveScope(ctx, h.pool, tenantID, auth.ScopeFromContext(ctx)); err == nil {
-			if !auth.DeviceInScope(allowed, j.DeviceID) {
-				ErrorWithCode(w, http.StatusForbidden, "scope_violation", "job target device is outside this key's scope")
-				return
-			}
+		inScope, err := auth.DeviceScopeAllowed(ctx, h.pool, tenantID, auth.ScopeFromContext(ctx), j.DeviceID)
+		if err != nil {
+			h.log.Error("failed to resolve scope", slog.String("error", err.Error()))
+			Error(w, http.StatusInternalServerError, "failed to resolve scope")
+			return
+		}
+		if !inScope {
+			ErrorWithCode(w, http.StatusForbidden, "scope_violation", "job target device is outside this key's scope")
+			return
 		}
 	}
 

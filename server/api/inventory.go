@@ -39,13 +39,17 @@ func (h *InventoryHandler) GetDeviceInventory(w http.ResponseWriter, r *http.Req
 	deviceID := chi.URLParam(r, "device_id")
 	ctx := r.Context()
 
-	// Scope enforcement — admin bypass
+	// Scope enforcement — admin bypass. Fail closed: a scope-resolution error
+	// must deny, never fall through to allow.
 	if !auth.IsAdminFromContext(ctx) {
-		if allowed, err := auth.ResolveScope(ctx, h.pool, tenantID, auth.ScopeFromContext(ctx)); err == nil {
-			if !auth.DeviceInScope(allowed, deviceID) {
-				Error(w, http.StatusNotFound, "device not found")
-				return
-			}
+		inScope, err := auth.DeviceScopeAllowed(ctx, h.pool, tenantID, auth.ScopeFromContext(ctx), deviceID)
+		if err != nil {
+			Error(w, http.StatusInternalServerError, "failed to resolve scope")
+			return
+		}
+		if !inScope {
+			Error(w, http.StatusNotFound, "device not found")
+			return
 		}
 	}
 

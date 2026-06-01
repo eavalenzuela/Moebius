@@ -16,6 +16,7 @@ jobs:
   build-agent:
     name: Agent (${{ matrix.os }}/${{ matrix.arch }})
     runs-on: ubuntu-latest
+    environment: release # scopes RELEASE_SIGNING_KEY to this job (see docs/RELEASE_SIGNING.md §4)
     strategy:
       matrix:
         include:

@@ -63,12 +63,40 @@ func (h *ScheduledJobsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Scope enforcement: validate target overlaps with API key scope
+	// Scope enforcement: resolve both the target and the key's scope to concrete
+	// device IDs and require a non-empty intersection. Creation time is the only
+	// gate — the scheduler trusts the stored row at fire time — so a cheap
+	// structural check is unsafe: a key scoped by one dimension (e.g. device IDs)
+	// could otherwise schedule a job targeting a different dimension (e.g. a
+	// group) that resolves to the whole tenant. This mirrors the immediate-job
+	// path in JobsHandler.Create.
 	if !auth.IsAdminFromContext(r.Context()) {
 		scope := auth.ScopeFromContext(r.Context())
-		if scope != nil && !auth.TargetOverlapsScope(scope, &req.Target) {
-			ErrorWithCode(w, http.StatusForbidden, "scope_violation", "scheduled job target is outside this key's scope")
-			return
+		if scope != nil {
+			ctx := r.Context()
+			targetDevices, err := auth.ResolveTarget(ctx, h.store.Pool(), tenantID, &req.Target)
+			if err != nil {
+				h.log.Error("failed to resolve target", slog.String("error", err.Error()))
+				Error(w, http.StatusInternalServerError, "failed to resolve target")
+				return
+			}
+			allowed, err := auth.ResolveScope(ctx, h.store.Pool(), tenantID, scope)
+			if err != nil {
+				h.log.Error("failed to resolve scope", slog.String("error", err.Error()))
+				Error(w, http.StatusInternalServerError, "failed to resolve scope")
+				return
+			}
+			inScope := false
+			for id := range targetDevices {
+				if auth.DeviceInScope(allowed, id) {
+					inScope = true
+					break
+				}
+			}
+			if !inScope {
+				ErrorWithCode(w, http.StatusForbidden, "scope_violation", "scheduled job target is outside this key's scope")
+				return
+			}
 		}
 	}
 

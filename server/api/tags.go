@@ -134,13 +134,17 @@ func (h *TagsHandler) AddToDevice(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	deviceID := chi.URLParam(r, "device_id")
 
-	// Scope enforcement: check device is in scope (tags are applied to devices)
+	// Scope enforcement: check device is in scope (tags are applied to devices).
+	// Fail closed: a scope-resolution error must deny, never fall through to allow.
 	if !auth.IsAdminFromContext(ctx) {
-		if allowed, err := auth.ResolveScope(ctx, h.store.Pool(), tenantID, auth.ScopeFromContext(ctx)); err == nil {
-			if !auth.DeviceInScope(allowed, deviceID) {
-				Error(w, http.StatusNotFound, "device not found")
-				return
-			}
+		inScope, err := auth.DeviceScopeAllowed(ctx, h.store.Pool(), tenantID, auth.ScopeFromContext(ctx), deviceID)
+		if err != nil {
+			Error(w, http.StatusInternalServerError, "failed to resolve scope")
+			return
+		}
+		if !inScope {
+			Error(w, http.StatusNotFound, "device not found")
+			return
 		}
 	}
 
@@ -176,13 +180,17 @@ func (h *TagsHandler) RemoveFromDevice(w http.ResponseWriter, r *http.Request) {
 	deviceID := chi.URLParam(r, "device_id")
 	tagID := chi.URLParam(r, "tag_id")
 
-	// Scope enforcement: check device is in scope
+	// Scope enforcement: check device is in scope.
+	// Fail closed: a scope-resolution error must deny, never fall through to allow.
 	if !auth.IsAdminFromContext(ctx) {
-		if allowed, err := auth.ResolveScope(ctx, h.store.Pool(), tenantID, auth.ScopeFromContext(ctx)); err == nil {
-			if !auth.DeviceInScope(allowed, deviceID) {
-				Error(w, http.StatusNotFound, "device not found")
-				return
-			}
+		inScope, err := auth.DeviceScopeAllowed(ctx, h.store.Pool(), tenantID, auth.ScopeFromContext(ctx), deviceID)
+		if err != nil {
+			Error(w, http.StatusInternalServerError, "failed to resolve scope")
+			return
+		}
+		if !inScope {
+			Error(w, http.StatusNotFound, "device not found")
+			return
 		}
 	}
 
