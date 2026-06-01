@@ -32,10 +32,10 @@ func (h *TagsHandler) List(w http.ResponseWriter, r *http.Request) {
 		tags = []models.Tag{}
 	}
 
-	// Scope enforcement: filter to scoped tags if TagIDs is set
+	// Scope enforcement: a restricted key sees only tags granted in its scope
 	if !auth.IsAdminFromContext(ctx) {
 		scope := auth.ScopeFromContext(ctx)
-		if auth.ScopeHasField(scope, "tags") {
+		if auth.IsScoped(scope) {
 			var filtered []models.Tag
 			for _, t := range tags {
 				if auth.IDInScopeField(scope, "tags", t.ID) {
@@ -64,7 +64,7 @@ func (h *TagsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// Scope enforcement: scoped keys cannot create new tags
 	if !auth.IsAdminFromContext(ctx) {
 		scope := auth.ScopeFromContext(ctx)
-		if auth.ScopeHasField(scope, "tags") {
+		if auth.IsScoped(scope) {
 			ErrorWithCode(w, http.StatusForbidden, "scope_violation", "scoped keys cannot create new tags")
 			return
 		}

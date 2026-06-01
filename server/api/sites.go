@@ -32,10 +32,10 @@ func (h *SitesHandler) List(w http.ResponseWriter, r *http.Request) {
 		sites = []models.Site{}
 	}
 
-	// Scope enforcement: filter to scoped sites if SiteIDs is set
+	// Scope enforcement: a restricted key sees only sites granted in its scope
 	if !auth.IsAdminFromContext(ctx) {
 		scope := auth.ScopeFromContext(ctx)
-		if auth.ScopeHasField(scope, "sites") {
+		if auth.IsScoped(scope) {
 			var filtered []models.Site
 			for _, s := range sites {
 				if auth.IDInScopeField(scope, "sites", s.ID) {
@@ -89,7 +89,7 @@ func (h *SitesHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// Scope enforcement: scoped keys cannot create new sites (they can only see scoped sites)
 	if !auth.IsAdminFromContext(ctx) {
 		scope := auth.ScopeFromContext(ctx)
-		if auth.ScopeHasField(scope, "sites") {
+		if auth.IsScoped(scope) {
 			ErrorWithCode(w, http.StatusForbidden, "scope_violation", "scoped keys cannot create new sites")
 			return
 		}
