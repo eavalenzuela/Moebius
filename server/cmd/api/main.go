@@ -158,6 +158,7 @@ func runServer() error {
 		Enrollment:             enrollSvc,
 		Storage:                fileStorage,
 		TrustedProxyCIDRs:      cfg.TrustedProxyCIDRs,
+		TLSMode:                cfg.TLSMode,
 		OIDC:                   oidcMw,
 		PerIPLimiter:           perIPLimiter,
 		PerTenantLimiter:       perTenantLimiter,

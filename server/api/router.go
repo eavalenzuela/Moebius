@@ -31,6 +31,7 @@ type RouterConfig struct {
 	Enrollment             *auth.EnrollmentService
 	Storage                storage.Backend
 	TrustedProxyCIDRs      string               // comma-separated CIDRs; empty disables proxy cert header
+	TLSMode                string               // "passthrough" or "direct"; gates the X-Client-Cert header fallback
 	OIDC                   *auth.OIDCMiddleware // nil means OIDC/SSO is not configured
 	PerIPLimiter           *ratelimit.KeyedLimiter
 	PerTenantLimiter       *ratelimit.KeyedLimiter
@@ -95,8 +96,10 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	r.Get("/v1/installers/{os}/{arch}/{version}/checksum", installersDownload.Checksum)
 	r.Get("/v1/installers/{os}/{arch}/{version}/signature", installersDownload.Signature)
 
-	// Agent endpoints (mTLS-authenticated)
-	mtls := auth.NewMTLSMiddleware(cfg.Pool, cfg.Log, caCertPool)
+	// Agent endpoints (mTLS-authenticated). The X-Client-Cert header fallback is
+	// enabled only in passthrough mode; in direct mode Go's TLS layer is the sole
+	// source of client identity.
+	mtls := auth.NewMTLSMiddleware(cfg.Pool, cfg.Log, caCertPool, cfg.TLSMode == "passthrough")
 	r.Route("/v1/agents", func(r chi.Router) {
 		r.Use(mtls.Handler)
 		if cfg.PerTenantLimiter != nil {

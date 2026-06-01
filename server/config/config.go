@@ -74,13 +74,19 @@ const (
 // required fields based on which process is loading it.
 func Load(proc Process) (*Config, error) {
 	c := &Config{
-		DatabaseURL:                os.Getenv("DATABASE_URL"),
-		LogLevel:                   envOrDefault("LOG_LEVEL", "info"),
-		LogFormat:                  envOrDefault("LOG_FORMAT", "json"),
-		TenantMode:                 envOrDefault("TENANT_MODE", "multi"),
-		HTTPPort:                   envIntOrDefault("HTTP_PORT", 8080),
-		TLSMode:                    envOrDefault("TLS_MODE", "passthrough"),
-		TrustedProxyCIDRs:          envOrDefault("TRUSTED_PROXY_CIDRS", "127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,::1/128,fd00::/8"),
+		DatabaseURL: os.Getenv("DATABASE_URL"),
+		LogLevel:    envOrDefault("LOG_LEVEL", "info"),
+		LogFormat:   envOrDefault("LOG_FORMAT", "json"),
+		TenantMode:  envOrDefault("TENANT_MODE", "multi"),
+		HTTPPort:    envIntOrDefault("HTTP_PORT", 8080),
+		TLSMode:     envOrDefault("TLS_MODE", "passthrough"),
+		// Loopback only by default: trust a forwarded X-Client-Cert header only
+		// from a co-located proxy. Deployments whose proxy is on another host
+		// must explicitly name its address/CIDR — an unconfigured setting then
+		// fails safe (trusts no remote peer) instead of trusting whole private
+		// networks, where any in-network workload holding an agent cert PEM
+		// could otherwise impersonate that agent.
+		TrustedProxyCIDRs:          envOrDefault("TRUSTED_PROXY_CIDRS", "127.0.0.0/8,::1/128"),
 		TLSCertPath:                os.Getenv("TLS_CERT_PATH"),
 		TLSKeyPath:                 os.Getenv("TLS_KEY_PATH"),
 		CACertPath:                 os.Getenv("CA_CERT_PATH"),

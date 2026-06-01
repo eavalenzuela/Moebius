@@ -167,7 +167,7 @@ For deployments with agent mTLS via proxy cert forwarding (`TLS_MODE=passthrough
 }
 ```
 
-Caddy handles automatic TLS via Let's Encrypt. The operator sets `SERVER_DOMAIN` in `.env`. When using proxy cert forwarding, Caddy terminates mTLS and passes the PEM-encoded client certificate to the API server via the `X-Client-Cert` header. The API server validates the header only from trusted proxy IPs (configured via `TRUSTED_PROXY_CIDRS`).
+Caddy handles automatic TLS via Let's Encrypt. The operator sets `SERVER_DOMAIN` in `.env`. When using proxy cert forwarding, Caddy terminates mTLS and passes the PEM-encoded client certificate to the API server via the `X-Client-Cert` header. The API server only consults this header in `passthrough` mode (never in `direct` mode), and only from trusted proxy IPs (`TRUSTED_PROXY_CIDRS`, default loopback-only). Because a forwarded PEM proves possession of the certificate but not of the agent's private key, the trusted-proxy CIDR must be the narrowest possible address for the terminating proxy — and the direct API port must not be independently reachable by untrusted clients in passthrough deployments.
 
 ### Self-Hosted Configuration
 
@@ -374,7 +374,7 @@ Both server processes share a common set of environment variables:
 | `TLS_KEY_PATH` | If TLS_MODE=direct | Path to server TLS key |
 | `CA_CERT_PATH` | Yes | Path to intermediate CA certificate (for mTLS validation) |
 | `CA_KEY_PATH` | Yes | Path to intermediate CA private key (for signing agent CSRs) |
-| `TRUSTED_PROXY_CIDRS` | No | Comma-separated CIDRs trusted to forward `X-Client-Cert` (default: private networks) |
+| `TRUSTED_PROXY_CIDRS` | No | Comma-separated CIDRs trusted to forward `X-Client-Cert` (default: `127.0.0.0/8,::1/128` — loopback only). A proxy on another host must be named explicitly. Only consulted in `passthrough` mode. |
 | `STORAGE_BACKEND` | No | `local` or `s3` (default: `local`) |
 | `STORAGE_PATH` | If local | Local filesystem path for file storage |
 | `S3_ENDPOINT` | If s3 | S3-compatible endpoint URL |

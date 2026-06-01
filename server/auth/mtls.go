@@ -42,16 +42,20 @@ func TenantIDFromContext(ctx context.Context) string {
 // middleware falls back to reading the client cert from the X-Client-Cert
 // header and verifying the chain against caCertPool.
 type MTLSMiddleware struct {
-	pool       *pgxpool.Pool
-	log        *slog.Logger
-	caCertPool *x509.CertPool // non-nil enables X-Client-Cert header fallback
+	pool                *pgxpool.Pool
+	log                 *slog.Logger
+	caCertPool          *x509.CertPool // used to chain-verify a header-forwarded cert
+	allowHeaderFallback bool           // true only in passthrough mode
 }
 
-// NewMTLSMiddleware creates an MTLSMiddleware. If caCertPool is non-nil, the
-// middleware will accept client certificates forwarded via the X-Client-Cert
-// header (for deployments where a reverse proxy terminates TLS).
-func NewMTLSMiddleware(pool *pgxpool.Pool, log *slog.Logger, caCertPool *x509.CertPool) *MTLSMiddleware {
-	return &MTLSMiddleware{pool: pool, log: log, caCertPool: caCertPool}
+// NewMTLSMiddleware creates an MTLSMiddleware. The X-Client-Cert header fallback
+// is only consulted when allowHeaderFallback is true (TLS_MODE=passthrough);
+// caCertPool is the pool used to chain-verify a forwarded cert. In direct TLS
+// mode the fallback must stay off: Go's TLS layer is the sole source of client
+// identity, so a connection that presents no client cert is rejected (401)
+// rather than silently downgraded to the weaker, key-possession-free header path.
+func NewMTLSMiddleware(pool *pgxpool.Pool, log *slog.Logger, caCertPool *x509.CertPool, allowHeaderFallback bool) *MTLSMiddleware {
+	return &MTLSMiddleware{pool: pool, log: log, caCertPool: caCertPool, allowHeaderFallback: allowHeaderFallback}
 }
 
 // Handler wraps an http.Handler with mTLS verification.
@@ -62,8 +66,11 @@ func (m *MTLSMiddleware) Handler(next http.Handler) http.Handler {
 		if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
 			// Direct TLS — chain already verified by Go's TLS layer.
 			cert = r.TLS.PeerCertificates[0]
-		} else if m.caCertPool != nil {
-			// Reverse-proxy mode — try X-Client-Cert header.
+		} else if m.allowHeaderFallback && m.caCertPool != nil {
+			// Passthrough mode only — a trusted reverse proxy terminated TLS
+			// and forwarded the client cert via X-Client-Cert. Never reached
+			// in direct mode, so a certless local TLS handshake cannot be
+			// downgraded to this path.
 			var err error
 			cert, err = m.certFromHeader(r)
 			if err != nil {
