@@ -393,6 +393,8 @@ Both server processes share a common set of environment variables:
 | `SCHEDULER_TICK_SECONDS` | No | Tick interval for cron/reaper passes (default: `30`) |
 | `REAPER_DISPATCHED_TIMEOUT_SECONDS` | No | Dispatched jobs older than this are requeued (default: `300`) |
 | `REAPER_INFLIGHT_TIMEOUT_SECONDS` | No | Acknowledged/running jobs older than this are marked `timed_out` (default: `3600`) |
+| `DEVICE_OFFLINE_AFTER_SECONDS` | No | Online devices not seen for this long are marked `offline` (default: `300`) |
+| `ALERT_COOLDOWN_SECONDS` | No | Default minimum gap between repeat notifications per alert rule (default: `1800`) |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM` | No | SMTP config for alert emails |
 
 ---

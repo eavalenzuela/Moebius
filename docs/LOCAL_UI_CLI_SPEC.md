@@ -147,6 +147,7 @@ Both CLI and web UI expose the same set of operations:
 | Revoke CDM session | ✓ | ✓ |
 | View local audit log | ✓ | ✓ |
 | View agent logs | ✓ | ✓ |
+| Trigger immediate check-in (`agent checkin`) | ✓ | — |
 
 The web UI is the primary interface for non-technical end users interacting with CDM. The CLI is the primary interface for local administrators and scripted operations.
 

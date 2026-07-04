@@ -5,7 +5,6 @@ package inventory
 import (
 	"bufio"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -142,35 +141,4 @@ func readDisks() ([]models.DiskInfo, error) {
 	}
 
 	return disks, nil
-}
-
-func readNetworkInterfaces() ([]models.NetworkIfInfo, error) {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return nil, err
-	}
-
-	var result []models.NetworkIfInfo
-	for _, iface := range ifaces {
-		// Skip loopback and down interfaces
-		if iface.Flags&net.FlagLoopback != 0 || iface.Flags&net.FlagUp == 0 {
-			continue
-		}
-
-		ni := models.NetworkIfInfo{
-			Name: iface.Name,
-			MAC:  iface.HardwareAddr.String(),
-		}
-
-		addrs, err := iface.Addrs()
-		if err == nil {
-			for _, addr := range addrs {
-				ni.IPs = append(ni.IPs, addr.String())
-			}
-		}
-
-		result = append(result, ni)
-	}
-
-	return result, nil
 }

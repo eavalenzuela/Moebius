@@ -223,3 +223,81 @@ func TestReadAgentID_Empty(t *testing.T) {
 		t.Fatal("expected error for empty agent_id")
 	}
 }
+
+func TestNextWaitJitterBounds(t *testing.T) {
+	p := New(Config{PollInterval: 30})
+
+	for i := 0; i < 100; i++ {
+		w := p.nextWait()
+		if w < 27*time.Second || w > 33*time.Second {
+			t.Fatalf("nextWait() = %v, want within ±10%% of 30s", w)
+		}
+	}
+}
+
+func TestNextWaitBackoff(t *testing.T) {
+	p := New(Config{PollInterval: 30})
+
+	// One failure doubles the interval (within jitter bounds).
+	p.failStreak.Store(1)
+	if w := p.nextWait(); w < 54*time.Second || w > 66*time.Second {
+		t.Errorf("nextWait() after 1 failure = %v, want ~60s", w)
+	}
+
+	// Backoff is capped at maxBackoffMultiplier× even for long streaks.
+	p.failStreak.Store(50)
+	maxWait := time.Duration(float64(30*maxBackoffMultiplier)*1.1) * time.Second
+	if w := p.nextWait(); w > maxWait {
+		t.Errorf("nextWait() after 50 failures = %v, want <= %v", w, maxWait)
+	}
+
+	// Recovery resets to the base interval.
+	p.failStreak.Store(0)
+	if w := p.nextWait(); w < 27*time.Second || w > 33*time.Second {
+		t.Errorf("nextWait() after recovery = %v, want ~30s", w)
+	}
+}
+
+func TestTriggerNow(t *testing.T) {
+	var count atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		count.Add(1)
+		_ = json.NewEncoder(w).Encode(protocol.CheckinResponse{Timestamp: time.Now()})
+	}))
+	defer server.Close()
+
+	p := New(Config{
+		ServerURL:    server.URL,
+		AgentID:      "agt_trigger",
+		PollInterval: 3600, // effectively never on its own
+		Client:       server.Client(),
+		Log:          slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = p.Run(ctx) }()
+
+	// Wait for the initial check-in.
+	deadline := time.Now().Add(2 * time.Second)
+	for count.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if count.Load() < 1 {
+		t.Fatal("initial check-in never happened")
+	}
+
+	p.TriggerNow()
+
+	deadline = time.Now().Add(2 * time.Second)
+	for count.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if count.Load() < 2 {
+		t.Fatal("TriggerNow did not cause an immediate check-in")
+	}
+
+	// A pending duplicate trigger is coalesced, not queued unboundedly.
+	p.TriggerNow()
+	p.TriggerNow()
+}

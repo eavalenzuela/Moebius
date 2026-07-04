@@ -98,3 +98,59 @@ func TestWebhookNon2xx(t *testing.T) {
 	// Should not panic, just logs a warning
 	n.Send(context.Background(), rule, "agent_offline", "test")
 }
+
+func TestSendWebhookSigned(t *testing.T) {
+	var gotSig string
+	var gotBody []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotSig = r.Header.Get("X-Moebius-Signature")
+		gotBody, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	n := New(nil, testLogger())
+	rule := &models.AlertRule{
+		ID:       "alr_test",
+		TenantID: "ten_test",
+		Name:     "Test Rule",
+		Channels: &models.AlertChannels{
+			Webhooks:      []string{srv.URL},
+			WebhookSecret: "s3cret",
+		},
+	}
+
+	n.Send(context.Background(), rule, "agent_offline", "1 device offline")
+
+	want := "sha256=" + SignPayload("s3cret", gotBody)
+	if gotSig != want {
+		t.Errorf("X-Moebius-Signature = %q, want %q", gotSig, want)
+	}
+}
+
+func TestSendWebhookUnsignedWithoutSecret(t *testing.T) {
+	var gotSig string
+	var headerPresent bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotSig = r.Header.Get("X-Moebius-Signature")
+		_, headerPresent = r.Header["X-Moebius-Signature"]
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	n := New(nil, testLogger())
+	rule := &models.AlertRule{
+		ID:       "alr_test",
+		TenantID: "ten_test",
+		Name:     "Test Rule",
+		Channels: &models.AlertChannels{
+			Webhooks: []string{srv.URL},
+		},
+	}
+
+	n.Send(context.Background(), rule, "agent_offline", "1 device offline")
+
+	if headerPresent {
+		t.Errorf("X-Moebius-Signature should be absent without a secret, got %q", gotSig)
+	}
+}

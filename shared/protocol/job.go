@@ -28,8 +28,10 @@ type JobResultSubmission struct {
 // ─── Job payloads (per job type) ────────────────────────
 
 type ExecPayload struct {
-	Command        string `json:"command"`
-	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
+	Command        string            `json:"command"`
+	TimeoutSeconds int               `json:"timeout_seconds,omitempty"`
+	WorkingDir     string            `json:"working_dir,omitempty"` // directory to run in; agent default if empty
+	Env            map[string]string `json:"env,omitempty"`         // extra environment variables, appended to the agent's
 }
 
 type PackageInstallPayload struct {

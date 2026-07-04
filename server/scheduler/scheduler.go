@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/robfig/cron/v3"
 
+	"github.com/eavalenzuela/Moebius/server/metrics"
 	"github.com/eavalenzuela/Moebius/server/notify"
 	"github.com/eavalenzuela/Moebius/server/store"
 	"github.com/eavalenzuela/Moebius/shared/models"
@@ -24,13 +25,20 @@ var cronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month 
 // Scheduler evaluates scheduled jobs, alert rules, and reaps stuck jobs on a
 // tick interval. Runs exactly one instance per cluster via PG advisory lock.
 type Scheduler struct {
-	pool              *pgxpool.Pool
-	store             *store.Store
-	notifier          *notify.Notifier
-	log               *slog.Logger
-	tick              time.Duration
-	dispatchedTimeout time.Duration
-	inflightTimeout   time.Duration
+	pool               *pgxpool.Pool
+	store              *store.Store
+	notifier           *notify.Notifier
+	log                *slog.Logger
+	tick               time.Duration
+	dispatchedTimeout  time.Duration
+	inflightTimeout    time.Duration
+	deviceOfflineAfter time.Duration
+	alertCooldown      time.Duration
+
+	// lastFired tracks the most recent notification per alert rule for
+	// cooldown enforcement. In-memory is sufficient: exactly one scheduler
+	// leads at a time, and a leader restart at worst re-sends one alert.
+	lastFired map[string]time.Time
 }
 
 // Config bundles the knobs for the scheduler.
@@ -38,6 +46,8 @@ type Config struct {
 	TickSeconds                int
 	ReaperDispatchedTimeoutSec int
 	ReaperInflightTimeoutSec   int
+	DeviceOfflineAfterSec      int
+	AlertCooldownSeconds       int
 }
 
 // New creates a Scheduler. dispatchedTimeoutSec and inflightTimeoutSec may be
@@ -55,14 +65,25 @@ func New(pool *pgxpool.Pool, st *store.Store, notifier *notify.Notifier, log *sl
 	if inflightTimeoutSec <= 0 {
 		inflightTimeoutSec = 3600
 	}
+	deviceOfflineAfterSec := cfg.DeviceOfflineAfterSec
+	if deviceOfflineAfterSec <= 0 {
+		deviceOfflineAfterSec = 300
+	}
+	alertCooldownSec := cfg.AlertCooldownSeconds
+	if alertCooldownSec <= 0 {
+		alertCooldownSec = 1800
+	}
 	return &Scheduler{
-		pool:              pool,
-		store:             st,
-		notifier:          notifier,
-		log:               log,
-		tick:              time.Duration(tickSeconds) * time.Second,
-		dispatchedTimeout: time.Duration(dispatchedTimeoutSec) * time.Second,
-		inflightTimeout:   time.Duration(inflightTimeoutSec) * time.Second,
+		pool:               pool,
+		store:              st,
+		notifier:           notifier,
+		log:                log,
+		tick:               time.Duration(tickSeconds) * time.Second,
+		dispatchedTimeout:  time.Duration(dispatchedTimeoutSec) * time.Second,
+		inflightTimeout:    time.Duration(inflightTimeoutSec) * time.Second,
+		deviceOfflineAfter: time.Duration(deviceOfflineAfterSec) * time.Second,
+		alertCooldown:      time.Duration(alertCooldownSec) * time.Second,
+		lastFired:          make(map[string]time.Time),
 	}
 }
 
@@ -144,6 +165,32 @@ func (s *Scheduler) runTick(ctx context.Context) {
 	s.reapStuckDispatchedJobs(ctx, now)
 	s.reapStuckInflightJobs(ctx, now)
 	s.reapExpiredEnrollmentTokens(ctx, now)
+
+	// Mark stale devices offline
+	s.markStaleDevicesOffline(ctx, now)
+}
+
+// markStaleDevicesOffline transitions devices from online to offline once
+// they have not checked in within deviceOfflineAfter. Check-in flips them
+// back to online. Revoked/unknown devices are left untouched.
+func (s *Scheduler) markStaleDevicesOffline(ctx context.Context, now time.Time) {
+	cutoff := now.Add(-s.deviceOfflineAfter)
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE devices
+		   SET status = $1
+		 WHERE status = $2 AND last_seen_at < $3`,
+		models.DeviceStatusOffline, models.DeviceStatusOnline, cutoff,
+	)
+	if err != nil {
+		s.log.Error("failed to mark stale devices offline", slog.String("error", err.Error()))
+		return
+	}
+	if n := tag.RowsAffected(); n > 0 {
+		s.log.Info("marked stale devices offline",
+			slog.Int64("count", n),
+			slog.Duration("offline_after", s.deviceOfflineAfter),
+		)
+	}
 }
 
 // reapStuckDispatchedJobs requeues jobs that were dispatched to an agent but
@@ -295,6 +342,8 @@ func (s *Scheduler) dispatchScheduledJob(ctx context.Context, sj *models.Schedul
 		}
 	}
 
+	metrics.JobsEnqueuedTotal.WithLabelValues(sj.JobType, sj.TenantID).Add(float64(len(deviceIDs)))
+
 	s.log.Info("scheduled job dispatched",
 		slog.String("scheduled_job_id", sj.ID),
 		slog.Int("device_count", len(deviceIDs)),
@@ -398,6 +447,25 @@ type AlertCondition struct {
 	Type             string            `json:"type"`
 	ThresholdMinutes int               `json:"threshold_minutes"`
 	Scope            *models.JobTarget `json:"scope,omitempty"`
+	Channel          string            `json:"channel,omitempty"`          // version_drift: release channel to compare against (default "stable")
+	CooldownMinutes  int               `json:"cooldown_minutes,omitempty"` // minimum gap between repeat notifications; 0 = scheduler default
+}
+
+// inCooldown reports whether the rule fired recently enough that another
+// notification should be suppressed. Without this, a persistent condition
+// would re-notify on every tick (default 30s).
+func (s *Scheduler) inCooldown(ruleID string, cond *AlertCondition, now time.Time) bool {
+	cooldown := s.alertCooldown
+	if cond.CooldownMinutes > 0 {
+		cooldown = time.Duration(cond.CooldownMinutes) * time.Minute
+	}
+	last, ok := s.lastFired[ruleID]
+	return ok && now.Sub(last) < cooldown
+}
+
+// recordFired remembers when a rule last notified, for cooldown enforcement.
+func (s *Scheduler) recordFired(ruleID string, now time.Time) {
+	s.lastFired[ruleID] = now
 }
 
 func (s *Scheduler) evaluateAlertRules(ctx context.Context, now time.Time) {
@@ -417,9 +485,15 @@ func (s *Scheduler) evaluateAlertRules(ctx context.Context, now time.Time) {
 			continue
 		}
 
+		if s.inCooldown(rule.ID, &cond, now) {
+			continue
+		}
+
 		switch cond.Type {
 		case "agent_offline":
 			s.evaluateAgentOffline(ctx, &rule, &cond, now)
+		case "version_drift":
+			s.evaluateVersionDrift(ctx, &rule, &cond, now)
 		default:
 			s.log.Warn("unknown alert condition type",
 				slog.String("rule_id", rule.ID),
@@ -498,6 +572,101 @@ func (s *Scheduler) evaluateAgentOffline(ctx context.Context, rule *models.Alert
 		slog.Int("offline_count", len(offlineDevices)),
 	)
 
+	s.recordFired(rule.ID, now)
+	s.notifier.Send(ctx, rule, cond.Type, message)
+}
+
+// evaluateVersionDrift alerts when non-revoked devices report an agent
+// version different from the latest published (non-yanked) version on the
+// condition's release channel (default "stable"). Devices that have never
+// reported a version are skipped.
+func (s *Scheduler) evaluateVersionDrift(ctx context.Context, rule *models.AlertRule, cond *AlertCondition, now time.Time) {
+	channel := cond.Channel
+	if channel == "" {
+		channel = models.ChannelStable
+	}
+
+	latest, err := s.store.GetLatestAgentVersion(ctx, channel)
+	if err != nil {
+		s.log.Error("failed to get latest agent version",
+			slog.String("rule_id", rule.ID),
+			slog.String("channel", channel),
+			slog.String("error", err.Error()),
+		)
+		return
+	}
+	if latest == nil {
+		return // no version published on this channel yet
+	}
+
+	// If scope has targets, resolve to device IDs; otherwise check all devices for tenant
+	var deviceIDs []string
+	if cond.Scope != nil && (len(cond.Scope.DeviceIDs)+len(cond.Scope.GroupIDs)+len(cond.Scope.TagIDs)+len(cond.Scope.SiteIDs) > 0) {
+		deviceIDs, err = s.resolveTargets(ctx, rule.TenantID, cond.Scope)
+		if err != nil {
+			s.log.Error("failed to resolve alert scope",
+				slog.String("rule_id", rule.ID),
+				slog.String("error", err.Error()),
+			)
+			return
+		}
+	}
+
+	var query string
+	var args []any
+
+	if len(deviceIDs) > 0 {
+		query = `SELECT id, hostname, agent_version FROM devices
+				 WHERE tenant_id = $1 AND status != 'revoked'
+				 AND agent_version != '' AND agent_version != $2
+				 AND id = ANY($3)`
+		args = []any{rule.TenantID, latest.Version, deviceIDs}
+	} else {
+		query = `SELECT id, hostname, agent_version FROM devices
+				 WHERE tenant_id = $1 AND status != 'revoked'
+				 AND agent_version != '' AND agent_version != $2`
+		args = []any{rule.TenantID, latest.Version}
+	}
+
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		s.log.Error("failed to query drifted devices",
+			slog.String("rule_id", rule.ID),
+			slog.String("error", err.Error()),
+		)
+		return
+	}
+	defer rows.Close()
+
+	var drifted []string
+	for rows.Next() {
+		var id, hostname, agentVersion string
+		if err := rows.Scan(&id, &hostname, &agentVersion); err != nil {
+			s.log.Error("failed to scan drifted device", slog.String("error", err.Error()))
+			continue
+		}
+		drifted = append(drifted, fmt.Sprintf("%s (%s) on %s", hostname, id, agentVersion))
+	}
+	if err := rows.Err(); err != nil {
+		s.log.Error("failed to iterate drifted devices", slog.String("error", err.Error()))
+		return
+	}
+
+	if len(drifted) == 0 {
+		return
+	}
+
+	message := fmt.Sprintf("%d device(s) not on agent version %s (channel %s): %s",
+		len(drifted), latest.Version, channel,
+		truncateList(drifted, 10))
+
+	s.log.Warn("alert fired",
+		slog.String("rule_id", rule.ID),
+		slog.String("rule_name", rule.Name),
+		slog.Int("drifted_count", len(drifted)),
+	)
+
+	s.recordFired(rule.ID, now)
 	s.notifier.Send(ctx, rule, cond.Type, message)
 }
 

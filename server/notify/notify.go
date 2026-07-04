@@ -3,6 +3,9 @@ package notify
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -13,6 +16,16 @@ import (
 
 	"github.com/eavalenzuela/Moebius/shared/models"
 )
+
+// SignPayload computes the hex HMAC-SHA256 of body under secret. Receivers
+// verify webhook authenticity by recomputing this over the raw request body
+// and comparing (constant-time) against the X-Moebius-Signature header value
+// after the "sha256=" prefix.
+func SignPayload(secret string, body []byte) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(body)
+	return hex.EncodeToString(mac.Sum(nil))
+}
 
 // SMTPConfig holds SMTP settings for email notifications.
 type SMTPConfig struct {
@@ -67,7 +80,7 @@ func (n *Notifier) Send(ctx context.Context, rule *models.AlertRule, condType, m
 	}
 
 	for _, url := range rule.Channels.Webhooks {
-		n.sendWebhook(ctx, url, payload)
+		n.sendWebhook(ctx, url, rule.Channels.WebhookSecret, payload)
 	}
 
 	for _, addr := range rule.Channels.Emails {
@@ -75,7 +88,7 @@ func (n *Notifier) Send(ctx context.Context, rule *models.AlertRule, condType, m
 	}
 }
 
-func (n *Notifier) sendWebhook(ctx context.Context, url string, payload AlertPayload) {
+func (n *Notifier) sendWebhook(ctx context.Context, url, secret string, payload AlertPayload) {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		n.log.Error("marshal webhook payload", slog.String("error", err.Error()))
@@ -88,6 +101,9 @@ func (n *Notifier) sendWebhook(ctx context.Context, url string, payload AlertPay
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if secret != "" {
+		req.Header.Set("X-Moebius-Signature", "sha256="+SignPayload(secret, body))
+	}
 
 	resp, err := n.httpClient.Do(req)
 	if err != nil {

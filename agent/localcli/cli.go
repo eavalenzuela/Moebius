@@ -156,6 +156,15 @@ func (c *CLI) RunCDMRevoke(username string) error {
 	return c.authedCall("cdm.revoke", map[string]string{"actor": username}, nil)
 }
 
+// RunCheckinNow asks the daemon to check in with the server immediately.
+func (c *CLI) RunCheckinNow() error {
+	if err := c.authedCall("agent.checkin", nil, nil); err != nil {
+		return err
+	}
+	fmt.Println("Immediate check-in triggered")
+	return nil
+}
+
 // RunLogs prints recent agent log lines.
 func (c *CLI) RunLogs(tail int) error {
 	var result LogsResult

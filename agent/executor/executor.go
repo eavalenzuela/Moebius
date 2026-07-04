@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -189,6 +190,21 @@ func (e *Executor) executeExec(ctx context.Context, payload json.RawMessage) pro
 	} else {
 		cmd = exec.CommandContext(ctx, "sh", "-c", p.Command) //nolint:gosec // server-dispatched command
 	}
+
+	if p.WorkingDir != "" {
+		cmd.Dir = p.WorkingDir
+	}
+	if len(p.Env) > 0 {
+		cmd.Env = os.Environ()
+		for k, v := range p.Env {
+			cmd.Env = append(cmd.Env, k+"="+v)
+		}
+	}
+
+	// Without WaitDelay, a timed-out command whose children inherited the
+	// stdout/stderr pipes would block Run() until every descendant exits,
+	// hanging this job goroutine (and its result report) indefinitely.
+	cmd.WaitDelay = 10 * time.Second
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

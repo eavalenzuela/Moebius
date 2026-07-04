@@ -1,6 +1,8 @@
 package scheduler
 
 import (
+	"io"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -90,5 +92,52 @@ func TestNewSchedulerDefaults(t *testing.T) {
 	}
 	if s2.inflightTimeout != 240*time.Second {
 		t.Errorf("inflightTimeout = %v, want 240s", s2.inflightTimeout)
+	}
+}
+
+func TestAlertCooldown(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	s := New(nil, nil, nil, log, Config{AlertCooldownSeconds: 600})
+
+	now := time.Now().UTC()
+	cond := &AlertCondition{Type: "agent_offline"}
+
+	if s.inCooldown("alr_1", cond, now) {
+		t.Error("rule that never fired should not be in cooldown")
+	}
+
+	s.recordFired("alr_1", now)
+
+	if !s.inCooldown("alr_1", cond, now.Add(5*time.Minute)) {
+		t.Error("rule should be in cooldown 5m after firing (default 10m)")
+	}
+	if s.inCooldown("alr_1", cond, now.Add(11*time.Minute)) {
+		t.Error("rule should be out of cooldown 11m after firing")
+	}
+
+	// Per-rule override takes precedence over the scheduler default.
+	short := &AlertCondition{Type: "agent_offline", CooldownMinutes: 1}
+	if s.inCooldown("alr_1", short, now.Add(90*time.Second)) {
+		t.Error("rule with 1m cooldown should be out of cooldown after 90s")
+	}
+
+	// Cooldown is tracked per rule.
+	if s.inCooldown("alr_2", cond, now.Add(time.Second)) {
+		t.Error("cooldown must not leak across rules")
+	}
+}
+
+func TestSchedulerConfigDefaults(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	s := New(nil, nil, nil, log, Config{})
+
+	if s.deviceOfflineAfter != 300*time.Second {
+		t.Errorf("deviceOfflineAfter = %v, want 300s", s.deviceOfflineAfter)
+	}
+	if s.alertCooldown != 1800*time.Second {
+		t.Errorf("alertCooldown = %v, want 1800s", s.alertCooldown)
+	}
+	if s.tick != 30*time.Second {
+		t.Errorf("tick = %v, want 30s", s.tick)
 	}
 }

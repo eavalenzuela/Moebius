@@ -700,6 +700,8 @@ All Moebius connections should report `ssl = t`.
 | `SCHEDULER_TICK_SECONDS`            | No       | `30`    | Cron/reaper evaluation interval                                      |
 | `REAPER_DISPATCHED_TIMEOUT_SECONDS` | No       | `300`   | Dispatched jobs older than this are requeued                         |
 | `REAPER_INFLIGHT_TIMEOUT_SECONDS`   | No       | `3600`  | Acknowledged/running jobs older than this are marked `timed_out`     |
+| `DEVICE_OFFLINE_AFTER_SECONDS`      | No       | `300`   | Online devices not seen for this long are marked `offline`           |
+| `ALERT_COOLDOWN_SECONDS`            | No       | `1800`  | Default minimum gap between repeat notifications per alert rule      |
 | `SMTP_HOST`                         | No       | —       | SMTP server for alert emails                                         |
 | `SMTP_PORT`                         | No       | `587`   | SMTP port                                                            |
 | `SMTP_USERNAME`         | No       | —                 | SMTP auth username              |

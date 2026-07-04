@@ -11,6 +11,7 @@ import (
 	"github.com/eavalenzuela/Moebius/server/audit"
 	"github.com/eavalenzuela/Moebius/server/auth"
 	"github.com/eavalenzuela/Moebius/server/jobs"
+	"github.com/eavalenzuela/Moebius/server/metrics"
 	"github.com/eavalenzuela/Moebius/server/quota"
 	"github.com/eavalenzuela/Moebius/shared/models"
 	"github.com/go-chi/chi/v5"
@@ -150,6 +151,8 @@ func (h *JobsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		}
 		jobIDs = append(jobIDs, jobID)
 	}
+
+	metrics.JobsEnqueuedTotal.WithLabelValues(req.Type, tenantID).Add(float64(len(jobIDs)))
 
 	// Audit log
 	if h.audit != nil {

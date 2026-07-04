@@ -53,11 +53,12 @@ type AuditResult struct {
 
 // DaemonState holds references needed by daemon-side IPC handlers.
 type DaemonState struct {
-	AgentID    string
-	Config     *agentconfig.Config
-	CDMManager *cdm.Manager
-	AuditLog   *localaudit.Logger
-	LogFile    string // path to agent log file
+	AgentID        string
+	Config         *agentconfig.Config
+	CDMManager     *cdm.Manager
+	AuditLog       *localaudit.Logger
+	LogFile        string // path to agent log file
+	CheckinTrigger func() // requests an immediate poller check-in; may be nil
 }
 
 // RegisterIPC registers daemon-side IPC methods for CLI operations.
@@ -168,6 +169,14 @@ func RegisterIPC(router *ipc.Router, state *DaemonState, requireAuth func(ipc.Ha
 		if state.AuditLog != nil {
 			state.AuditLog.LogCDMRevoke(p.Actor, localaudit.InterfaceCLI, "user request")
 		}
+		return map[string]bool{"ok": true}, nil
+	}))
+
+	router.Handle("agent.checkin", requireAuth(func(_ context.Context, _ json.RawMessage) (any, error) {
+		if state.CheckinTrigger == nil {
+			return nil, &ipc.Error{Code: ipc.CodeInternal, Message: "check-in trigger not available"}
+		}
+		state.CheckinTrigger()
 		return map[string]bool{"ok": true}, nil
 	}))
 

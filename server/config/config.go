@@ -55,6 +55,8 @@ type Config struct {
 	SchedulerTickSeconds       int    // tick interval for cron evaluation
 	ReaperDispatchedTimeoutSec int    // dispatched jobs older than this are requeued
 	ReaperInflightTimeoutSec   int    // acknowledged/running jobs older than this fail with timed_out
+	DeviceOfflineAfterSec      int    // online devices not seen for this long are marked offline
+	AlertCooldownSeconds       int    // default minimum gap between repeat notifications per alert rule
 	SMTPHost                   string // SMTP server host for email alerts
 	SMTPPort                   int
 	SMTPUsername               string
@@ -104,6 +106,8 @@ func Load(proc Process) (*Config, error) {
 		SchedulerTickSeconds:       envIntOrDefault("SCHEDULER_TICK_SECONDS", 30),
 		ReaperDispatchedTimeoutSec: envIntOrDefault("REAPER_DISPATCHED_TIMEOUT_SECONDS", 300),
 		ReaperInflightTimeoutSec:   envIntOrDefault("REAPER_INFLIGHT_TIMEOUT_SECONDS", 3600),
+		DeviceOfflineAfterSec:      envIntOrDefault("DEVICE_OFFLINE_AFTER_SECONDS", 300),
+		AlertCooldownSeconds:       envIntOrDefault("ALERT_COOLDOWN_SECONDS", 1800),
 		SMTPHost:                   os.Getenv("SMTP_HOST"),
 		SMTPPort:                   envIntOrDefault("SMTP_PORT", 587),
 		SMTPUsername:               os.Getenv("SMTP_USERNAME"),

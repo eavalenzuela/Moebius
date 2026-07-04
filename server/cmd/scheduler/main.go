@@ -65,6 +65,8 @@ func run() error {
 		TickSeconds:                cfg.SchedulerTickSeconds,
 		ReaperDispatchedTimeoutSec: cfg.ReaperDispatchedTimeoutSec,
 		ReaperInflightTimeoutSec:   cfg.ReaperInflightTimeoutSec,
+		DeviceOfflineAfterSec:      cfg.DeviceOfflineAfterSec,
+		AlertCooldownSeconds:       cfg.AlertCooldownSeconds,
 	})
 
 	// Handle signals

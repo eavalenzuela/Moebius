@@ -7,7 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-<!-- Add changes landing after 1.0.0 here. -->
+### Added
+- `version_drift` alert condition: alerts when devices report an agent version different from the latest published (non-yanked) version on a release channel.
+- Alert notification cooldown: per-rule `cooldown_minutes` (default via `ALERT_COOLDOWN_SECONDS`, 30 min) stops a persistent condition from re-notifying on every scheduler tick.
+- Webhook HMAC signing: optional `webhook_secret` on alert channels adds an `X-Moebius-Signature: sha256=<hex>` header so receivers can authenticate alerts.
+- Stale-device offline marking: the scheduler now flips devices `online → offline` when they miss check-ins for `DEVICE_OFFLINE_AFTER_SECONDS` (default 300).
+- `moebius-agent checkin`: trigger an immediate check-in from the local CLI.
+- `moebius-agent verify`: offline Ed25519 signature verification of a file (`--file`, `--sig`, `--key`), replacing the previous stub.
+- `exec` job payload accepts optional `working_dir` and `env`.
+- Windows agent: package inventory (registry Uninstall hives), hardware inventory (CPU/RAM/fixed disks/NICs), and disk-space pre-flight checks (previously unimplemented stubs).
+
+### Changed
+- Agent poller adds ±10% jitter to the poll interval, backs off exponentially (up to 10×) after consecutive check-in failures, and bounds each check-in request to 60s.
+- Agent HTTP clients gained timeouts (enrollment request timeout; TLS-handshake and response-header timeouts on the mTLS client).
+- `exec` jobs set a kill delay so timed-out commands with orphaned children cannot hang the job goroutine.
+- Check-in marks dispatched jobs in one batched UPDATE instead of one query per job.
+- Prometheus metrics `agent_checkins_total`, `jobs_enqueued_total`, `jobs_completed_total`, and `job_duration_seconds` are now actually recorded.
 
 ## [1.0.0] - Unreleased
 

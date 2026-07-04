@@ -2,14 +2,21 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -55,6 +62,10 @@ func main() {
 		})
 	case "cdm":
 		runCDMCommand()
+	case "checkin":
+		runCLI(func(cli *localcli.CLI) error {
+			return cli.RunCheckinNow()
+		})
 	case "logs":
 		runCLI(func(cli *localcli.CLI) error {
 			tail := 50
@@ -83,12 +94,120 @@ func main() {
 			os.Exit(1)
 		}
 	case "verify":
-		fmt.Println("TODO: signature verification")
+		if err := runVerify(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("OK: signature is valid")
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n", os.Args[1])
 		usage()
 		os.Exit(1)
 	}
+}
+
+// runVerify implements "moebius-agent verify": offline Ed25519 signature
+// verification of a file. The signature is over the SHA-256 digest of the file
+// contents, matching the output of tools/sign; the public key is accepted as
+// either base64 raw 32 bytes (tools/keygen) or PEM PKIX (as served by
+// /v1/agents/signing-keys/{key_id}).
+func runVerify(args []string) error {
+	var filePath, sigPath, keyPath string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--file":
+			if i+1 < len(args) {
+				filePath = args[i+1]
+				i++
+			}
+		case "--sig", "--signature":
+			if i+1 < len(args) {
+				sigPath = args[i+1]
+				i++
+			}
+		case "--key":
+			if i+1 < len(args) {
+				keyPath = args[i+1]
+				i++
+			}
+		default:
+			return fmt.Errorf(`unknown verify option: %s
+
+Usage: moebius-agent verify --file <path> --sig <sig-file> --key <pubkey-file>
+
+Options:
+  --file <path>   File to verify
+  --sig <path>    Base64 Ed25519 signature over the file's SHA-256 digest
+  --key <path>    Public key: base64 raw 32 bytes or PEM PKIX`, args[i])
+		}
+	}
+	if filePath == "" || sigPath == "" || keyPath == "" {
+		return fmt.Errorf("verify requires --file, --sig, and --key")
+	}
+
+	pubKey, err := loadVerifyKey(keyPath)
+	if err != nil {
+		return err
+	}
+
+	sigData, err := os.ReadFile(sigPath) //nolint:gosec // operator-supplied path
+	if err != nil {
+		return fmt.Errorf("read signature: %w", err)
+	}
+	sig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(sigData)))
+	if err != nil {
+		return fmt.Errorf("decode base64 signature: %w", err)
+	}
+	if len(sig) != ed25519.SignatureSize {
+		return fmt.Errorf("invalid signature size: got %d bytes, want %d", len(sig), ed25519.SignatureSize)
+	}
+
+	f, err := os.Open(filePath) //nolint:gosec // operator-supplied path
+	if err != nil {
+		return fmt.Errorf("open file: %w", err)
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("hash file: %w", err)
+	}
+	_ = f.Close()
+
+	if !ed25519.Verify(pubKey, h.Sum(nil), sig) {
+		return fmt.Errorf("signature verification FAILED for %s", filePath)
+	}
+	return nil
+}
+
+// loadVerifyKey reads an Ed25519 public key in PEM PKIX or base64 raw form.
+func loadVerifyKey(path string) (ed25519.PublicKey, error) {
+	data, err := os.ReadFile(path) //nolint:gosec // operator-supplied path
+	if err != nil {
+		return nil, fmt.Errorf("read public key: %w", err)
+	}
+
+	// PEM PKIX form (as served by the signing-keys endpoint)
+	if block, _ := pem.Decode(data); block != nil {
+		pub, err := x509.ParsePKIXPublicKey(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("parse PEM public key: %w", err)
+		}
+		edKey, ok := pub.(ed25519.PublicKey)
+		if !ok {
+			return nil, fmt.Errorf("PEM key is not Ed25519")
+		}
+		return edKey, nil
+	}
+
+	// Base64 raw 32-byte form (as written by tools/keygen)
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(data)))
+	if err != nil {
+		return nil, fmt.Errorf("decode base64 public key: %w", err)
+	}
+	if len(raw) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("invalid public key size: got %d bytes, want %d", len(raw), ed25519.PublicKeySize)
+	}
+	return ed25519.PublicKey(raw), nil
 }
 
 // runCDMCommand handles "agent cdm <subcommand>".
@@ -188,7 +307,7 @@ func runDaemon() error {
 	if !enrolled {
 		log.Info("agent not enrolled, starting enrollment")
 		// For enrollment, use server CA if available, otherwise skip verification
-		enrollClient := &http.Client{}
+		enrollClient := &http.Client{Timeout: 60 * time.Second}
 		caPool, caErr := tlsutil.LoadCAPool(plat.CACertPath())
 		if caErr == nil {
 			enrollClient.Transport = &http.Transport{
@@ -231,8 +350,15 @@ func runDaemon() error {
 	}
 
 	tlsCfg := tlsutil.NewTLSConfig(certProvider, caPool)
+	// No overall client Timeout: this client also streams large file/binary
+	// downloads. Connection-phase timeouts still bound how long a dead or
+	// unresponsive server can stall a request.
 	client := &http.Client{
-		Transport: &http.Transport{TLSClientConfig: tlsCfg},
+		Transport: &http.Transport{
+			TLSClientConfig:       tlsCfg,
+			TLSHandshakeTimeout:   15 * time.Second,
+			ResponseHeaderTimeout: 60 * time.Second,
+		},
 	}
 
 	// Check certificate renewal before starting poller
@@ -287,27 +413,7 @@ func runDaemon() error {
 	// --- Local audit log ---
 	audit := localaudit.New(plat.LocalAuditLogPath())
 
-	// --- IPC server for local CLI ---
-	auth := localauth.NewPlatformAuthenticator()
-	sessions := localauth.NewSessionManager()
-	router := ipc.NewRouter()
-
-	// Register auth methods (login does not require a token).
-	localauth.RegisterIPC(router, auth, sessions, audit)
-
-	// Register CLI methods (require a valid session token).
-	requireAuth := localcli.RequireAuthMiddleware(sessions)
-	localcli.RegisterIPC(router, &localcli.DaemonState{
-		AgentID:    agentID,
-		Config:     cfg,
-		CDMManager: cdmMgr,
-		AuditLog:   audit,
-		LogFile:    cfg.Logging.File,
-	}, requireAuth)
-
-	ipcServer := ipc.NewServer(plat.SocketPath(), router, log)
-
-	// Start poller with executor and inventory
+	// Build poller with executor and inventory (started below)
 	inv := inventory.New(log)
 	exec := executor.New(cfg.Server.URL, client, inv, cdmMgr, plat.DropDir(), log)
 	exec.SetPlatform(plat)
@@ -324,6 +430,27 @@ func runDaemon() error {
 		JobHandler:    exec.HandleJob,
 		DeltaProvider: inv.ComputeDelta,
 	})
+
+	// --- IPC server for local CLI ---
+	auth := localauth.NewPlatformAuthenticator()
+	sessions := localauth.NewSessionManager()
+	router := ipc.NewRouter()
+
+	// Register auth methods (login does not require a token).
+	localauth.RegisterIPC(router, auth, sessions, audit)
+
+	// Register CLI methods (require a valid session token).
+	requireAuth := localcli.RequireAuthMiddleware(sessions)
+	localcli.RegisterIPC(router, &localcli.DaemonState{
+		AgentID:        agentID,
+		Config:         cfg,
+		CDMManager:     cdmMgr,
+		AuditLog:       audit,
+		LogFile:        cfg.Logging.File,
+		CheckinTrigger: p.TriggerNow,
+	}, requireAuth)
+
+	ipcServer := ipc.NewServer(plat.SocketPath(), router, log)
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
@@ -468,8 +595,9 @@ Commands:
   version      Show agent version
   status       Show agent status and config
   cdm          CDM management (status, enable, disable, grant, revoke)
+  checkin      Trigger an immediate check-in with the server
   install      Install agent on this device
   uninstall    Uninstall agent from this device
-  verify       Verify file signature
+  verify       Verify an Ed25519 file signature (--file, --sig, --key)
   logs         View agent logs`)
 }

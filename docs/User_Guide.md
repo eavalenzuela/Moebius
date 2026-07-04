@@ -186,6 +186,19 @@ curl -X POST "$SERVER/v1/jobs" \
   }'
 ```
 
+The `exec` payload also accepts an optional `working_dir` (directory to run
+the command in) and `env` (extra environment variables merged over the
+agent's environment):
+
+```json
+{
+  "command": "./deploy.sh",
+  "timeout_seconds": 300,
+  "working_dir": "/opt/app",
+  "env": {"DEPLOY_ENV": "production"}
+}
+```
+
 ### Target Multiple Devices
 
 Jobs can target devices by ID, group, tag, or site. The server resolves these to individual device IDs and creates one job per device.
@@ -472,6 +485,20 @@ curl -X POST "$SERVER/v1/agent-versions/2.0.0/yank" \
 
 Alert rules monitor device conditions and send notifications when triggered.
 
+### Condition Types
+
+The `condition` field is a JSON object with a `type` plus type-specific fields:
+
+| Type | Fires when | Fields |
+|------|-----------|--------|
+| `agent_offline` | Devices have not checked in for `threshold_minutes` | `threshold_minutes` |
+| `version_drift` | Devices report an agent version different from the latest published (non-yanked) version on a release channel | `channel` (default `stable`) |
+
+Both types accept an optional `scope` (a target object with `device_ids`,
+`group_ids`, `tag_ids`, `site_ids`) and `cooldown_minutes` — the minimum gap
+between repeat notifications for the same rule (defaults to the server's
+`ALERT_COOLDOWN_SECONDS`, 30 minutes).
+
 ### Create an Alert Rule
 
 ```bash
@@ -480,15 +507,33 @@ curl -X POST "$SERVER/v1/alert-rules" \
   -H "Content-Type: application/json" \
   -d '{
     "name": "Device offline > 5 minutes",
-    "condition": "device_offline",
-    "threshold_minutes": 5,
-    "notify": {
-      "email": ["ops@example.com"],
-      "webhook": "https://hooks.slack.com/..."
+    "condition": {"type": "agent_offline", "threshold_minutes": 5},
+    "channels": {
+      "emails": ["ops@example.com"],
+      "webhooks": ["https://hooks.example.com/moebius"],
+      "webhook_secret": "change-me"
     },
     "enabled": true
   }'
 ```
+
+```bash
+# Alert when devices lag behind the latest stable agent release
+curl -X POST "$SERVER/v1/alert-rules" \
+  -H "Authorization: Bearer $API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "Agent version drift (stable)",
+    "condition": {"type": "version_drift", "channel": "stable", "cooldown_minutes": 240},
+    "channels": {"webhooks": ["https://hooks.example.com/moebius"]}
+  }'
+```
+
+When `webhook_secret` is set, every webhook request includes
+`X-Moebius-Signature: sha256=<hex>` — the HMAC-SHA256 of the raw request body
+under the secret — so receivers can authenticate that alerts came from your
+Moebius server. Verify by recomputing the HMAC over the received body and
+comparing in constant time.
 
 ### Manage Alert Rules
 

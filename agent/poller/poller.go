@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"strings"
@@ -17,6 +18,15 @@ import (
 	"github.com/eavalenzuela/Moebius/shared/protocol"
 	"github.com/eavalenzuela/Moebius/shared/version"
 )
+
+// checkinTimeout bounds a single check-in request so a hung server cannot
+// stall the poll loop indefinitely. Job execution is unaffected (jobs run in
+// their own goroutines with their own contexts).
+const checkinTimeout = 60 * time.Second
+
+// maxBackoffMultiplier caps the failure backoff at this multiple of the
+// configured poll interval.
+const maxBackoffMultiplier = 10
 
 // JobHandler is called for each job received in a check-in response.
 type JobHandler func(job protocol.JobDispatch)
@@ -30,7 +40,9 @@ type Poller struct {
 
 	pollInterval atomic.Int64 // seconds, updated by server config
 	sequence     atomic.Int64
+	failStreak   atomic.Int64 // consecutive failed check-ins, drives backoff
 	startTime    time.Time
+	triggerCh    chan struct{} // TriggerNow requests an immediate check-in
 
 	jobHandler    JobHandler
 	deltaProvider DeltaProvider
@@ -64,6 +76,7 @@ func New(cfg Config) *Poller {
 		client:        cfg.Client,
 		log:           cfg.Log,
 		startTime:     time.Now(),
+		triggerCh:     make(chan struct{}, 1),
 		jobHandler:    cfg.JobHandler,
 		deltaProvider: cfg.DeltaProvider,
 	}
@@ -82,8 +95,7 @@ func (p *Poller) Run(ctx context.Context) error {
 	p.checkin(ctx)
 
 	for {
-		interval := time.Duration(p.pollInterval.Load()) * time.Second
-		timer := time.NewTimer(interval)
+		timer := time.NewTimer(p.nextWait())
 
 		select {
 		case <-ctx.Done():
@@ -92,8 +104,41 @@ func (p *Poller) Run(ctx context.Context) error {
 			return ctx.Err()
 		case <-timer.C:
 			p.checkin(ctx)
+		case <-p.triggerCh:
+			timer.Stop()
+			p.log.Info("immediate check-in triggered")
+			p.checkin(ctx)
 		}
 	}
+}
+
+// TriggerNow requests an immediate check-in outside the regular poll cycle.
+// Non-blocking: if a trigger is already pending, the call is a no-op.
+func (p *Poller) TriggerNow() {
+	select {
+	case p.triggerCh <- struct{}{}:
+	default:
+	}
+}
+
+// nextWait computes the delay before the next check-in: the configured poll
+// interval with ±10% jitter (avoids thundering-herd against a recovering
+// server), doubled per consecutive failure up to maxBackoffMultiplier× so a
+// down server is not hammered at full rate.
+func (p *Poller) nextWait() time.Duration {
+	interval := time.Duration(p.pollInterval.Load()) * time.Second
+
+	if streak := p.failStreak.Load(); streak > 0 {
+		mult := int64(1) << min(streak, 10)
+		if mult > maxBackoffMultiplier {
+			mult = maxBackoffMultiplier
+		}
+		interval *= time.Duration(mult)
+	}
+
+	// ±10% jitter
+	jitter := 1 + (rand.Float64()-0.5)*0.2 //nolint:gosec // non-cryptographic jitter
+	return time.Duration(float64(interval) * jitter)
 }
 
 // SetCDMState updates the CDM state reported in check-ins.
@@ -144,11 +189,19 @@ func (p *Poller) checkin(ctx context.Context) {
 		InventoryDelta: delta,
 	}
 
-	resp, err := p.postCheckin(ctx, &req)
+	reqCtx, cancel := context.WithTimeout(ctx, checkinTimeout)
+	resp, err := p.postCheckin(reqCtx, &req)
+	cancel()
 	if err != nil {
-		p.log.Error("check-in failed", slog.String("error", err.Error()), slog.Int64("seq", seq))
+		streak := p.failStreak.Add(1)
+		p.log.Error("check-in failed",
+			slog.String("error", err.Error()),
+			slog.Int64("seq", seq),
+			slog.Int64("consecutive_failures", streak),
+		)
 		return
 	}
+	p.failStreak.Store(0)
 
 	p.log.Debug("check-in successful",
 		slog.Int64("seq", seq),

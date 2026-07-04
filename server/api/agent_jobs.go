@@ -11,6 +11,7 @@ import (
 	"github.com/eavalenzuela/Moebius/server/audit"
 	"github.com/eavalenzuela/Moebius/server/auth"
 	"github.com/eavalenzuela/Moebius/server/jobs"
+	"github.com/eavalenzuela/Moebius/server/metrics"
 	"github.com/eavalenzuela/Moebius/shared/models"
 	"github.com/eavalenzuela/Moebius/shared/protocol"
 	"github.com/go-chi/chi/v5"
@@ -162,6 +163,11 @@ func (h *AgentJobsHandler) SubmitResult(w http.ResponseWriter, r *http.Request) 
 		h.log.Error("failed to update job status", slog.String("error", err.Error()))
 		Error(w, http.StatusInternalServerError, "failed to update job")
 		return
+	}
+
+	metrics.JobsCompletedTotal.WithLabelValues(jobType, targetStatus, tenantID).Inc()
+	if req.StartedAt != nil && req.CompletedAt != nil && req.CompletedAt.After(*req.StartedAt) {
+		metrics.JobDurationSeconds.WithLabelValues(jobType).Observe(req.CompletedAt.Sub(*req.StartedAt).Seconds())
 	}
 
 	// Process full inventory result if applicable

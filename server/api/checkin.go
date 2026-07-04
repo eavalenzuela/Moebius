@@ -10,6 +10,7 @@ import (
 
 	"github.com/eavalenzuela/Moebius/server/audit"
 	"github.com/eavalenzuela/Moebius/server/auth"
+	"github.com/eavalenzuela/Moebius/server/metrics"
 	"github.com/eavalenzuela/Moebius/shared/models"
 	"github.com/eavalenzuela/Moebius/shared/protocol"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -45,6 +46,8 @@ func (h *CheckinHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+
+	metrics.AgentCheckinsTotal.WithLabelValues(tenantID).Inc()
 
 	ctx := r.Context()
 	now := time.Now().UTC()
@@ -153,24 +156,30 @@ func (h *CheckinHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Mark fetched jobs as DISPATCHED
+	// Mark fetched jobs as DISPATCHED in a single batched update
 	var dispatched []protocol.JobDispatch
-	for _, j := range jobs {
+	if len(jobs) > 0 {
+		jobIDs := make([]string, len(jobs))
+		for i, j := range jobs {
+			jobIDs[i] = j.ID
+		}
 		_, err := h.pool.Exec(ctx,
-			`UPDATE jobs SET status = $1, dispatched_at = $2 WHERE id = $3`,
-			models.JobStatusDispatched, now, j.ID,
+			`UPDATE jobs SET status = $1, dispatched_at = $2 WHERE id = ANY($3)`,
+			models.JobStatusDispatched, now, jobIDs,
 		)
 		if err != nil {
-			h.log.Error("failed to mark job dispatched",
-				slog.String("job_id", j.ID), slog.String("error", err.Error()))
-			continue
+			h.log.Error("failed to mark jobs dispatched",
+				slog.Int("count", len(jobIDs)), slog.String("error", err.Error()))
+		} else {
+			for _, j := range jobs {
+				dispatched = append(dispatched, protocol.JobDispatch{
+					JobID:     j.ID,
+					Type:      j.Type,
+					Payload:   j.Payload,
+					CreatedAt: j.CreatedAt,
+				})
+			}
 		}
-		dispatched = append(dispatched, protocol.JobDispatch{
-			JobID:     j.ID,
-			Type:      j.Type,
-			Payload:   j.Payload,
-			CreatedAt: j.CreatedAt,
-		})
 	}
 
 	resp := protocol.CheckinResponse{
